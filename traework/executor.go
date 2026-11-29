@@ -74,13 +74,6 @@ func hasNonTextPart(content any) bool {
 	switch typed := content.(type) {
 	case nil, string:
 		return false
-	case []any:
-		for _, raw := range typed {
-			if hasNonTextPart(raw) {
-				return true
-			}
-		}
-		return false
 	case map[string]any:
 		// A single part object is off-spec but cheap to handle: a lone text
 		// part is forwarded by soloContentParts, a lone image part is not. The
@@ -89,6 +82,19 @@ func hasNonTextPart(content any) bool {
 		// one would be dropped.
 		_, isText := typed["text"].(string)
 		return !isText
+	case []any:
+		// soloContentParts maps part objects only, so a string or nil element
+		// in the list would vanish while the turn still came back 200.
+		for _, raw := range typed {
+			part, ok := raw.(map[string]any)
+			if !ok {
+				return true
+			}
+			if _, isText := part["text"].(string); !isText {
+				return true
+			}
+		}
+		return false
 	default:
 		// A shape soloContentParts cannot map would disappear without a
 		// trace, so refuse the turn instead of answering blind.

@@ -43,6 +43,8 @@ func TestHasNonTextPartDistinguishesImageAndText(t *testing.T) {
 			"image_url": map[string]any{"url": "https://example.com/a.png"},
 		}, true},
 		{"unmappable content", 42, true},
+		{"bare string in part list", []any{"裸字符串"}, true},
+		{"nil element in part list", []any{nil}, true},
 	}
 	for _, c := range cases {
 		if got := hasNonTextPart(c.content); got != c.want {
