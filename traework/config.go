@@ -39,7 +39,8 @@ func parseTopLevelConfigScalars(raw []byte) (map[string]string, error) {
 		switch key.Value {
 		case "management_key", "management-key", "proxy-url", "proxy_url",
 			"login_callback_url", "login-callback-url":
-		case "desensitize", "checkin_auto", "checkin-auto", "token_keepalive", "token-keepalive":
+		case "desensitize", "checkin_auto", "checkin-auto", "token_keepalive", "token-keepalive",
+			"vision_fallback", "vision-fallback":
 			// Boolean keys branch out of the string-only check below. YAML tags
 			// True/TRUE as !!bool too, so the value is normalised here: the
 			// consumers compare against the literal "true".

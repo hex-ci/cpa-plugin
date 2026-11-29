@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 
 	"github.com/router-for-me/CLIProxyAPI/v7/sdk/pluginabi"
 	"github.com/router-for-me/CLIProxyAPI/v7/sdk/pluginapi"
@@ -33,6 +34,57 @@ type executorStreamRequest struct {
 type streamResponse struct {
 	Headers http.Header                     `json:"headers,omitempty"`
 	Chunks  []pluginapi.ExecutorStreamChunk `json:"chunks,omitempty"`
+}
+
+// errVisionUnsupported marks requests carrying non-text parts (images). This
+// channel cannot forward them, so the executor reports a retryable upstream
+// failure and lets the host fall back to a vision-capable provider.
+var errVisionUnsupported = errors.New("traework channel does not support image input")
+
+// visionFallback decides what happens when a request carries image parts.
+// On (the default) the executor refuses the turn with a retryable upstream
+// failure, so the host can fail over to a vision-capable provider instead of
+// answering from text alone. Off restores the historical behaviour: non-text
+// parts are dropped and the turn is served text-only.
+var (
+	visionFallback   = true
+	visionFallbackMu sync.RWMutex
+)
+
+// setVisionFallback stores the new setting and returns the previous value so a
+// caller (or a test) can restore it.
+func setVisionFallback(enabled bool) bool {
+	visionFallbackMu.Lock()
+	defer visionFallbackMu.Unlock()
+	previous := visionFallback
+	visionFallback = enabled
+	return previous
+}
+
+func visionFallbackEnabled() bool {
+	visionFallbackMu.RLock()
+	defer visionFallbackMu.RUnlock()
+	return visionFallback
+}
+
+// hasNonTextPart reports whether a message content field carries any non-text
+// part (image_url, input_audio, ...). Text-only content returns false.
+func hasNonTextPart(content any) bool {
+	parts, ok := content.([]any)
+	if !ok {
+		return false
+	}
+	for _, raw := range parts {
+		part, ok := raw.(map[string]any)
+		if !ok {
+			continue
+		}
+		if _, isText := part["text"].(string); isText {
+			continue
+		}
+		return true
+	}
+	return false
 }
 
 // soloPayload is the subset of the client request this channel understands.
@@ -57,6 +109,13 @@ func buildSoloRequest(payload []byte, model string) ([]byte, error) {
 	}
 	if len(in.Messages) == 0 {
 		return nil, errors.New("request has no messages")
+	}
+	if visionFallbackEnabled() {
+		for _, message := range in.Messages {
+			if hasNonTextPart(message["content"]) {
+				return nil, errVisionUnsupported
+			}
+		}
 	}
 	messages := make([]map[string]any, 0, len(in.Messages))
 	for _, message := range in.Messages {
@@ -236,6 +295,9 @@ func handleExecExecute(raw []byte) ([]byte, error) {
 	}
 	body, err := buildSoloRequest(payloadOf(req.ExecutorRequest), req.Model)
 	if err != nil {
+		if errors.Is(err, errVisionUnsupported) {
+			return errorEnvelopeWithStatus("vision_unsupported", err.Error(), http.StatusServiceUnavailable), nil
+		}
 		return errorEnvelope("invalid_request", err.Error()), nil
 	}
 	resp, err := doSoloChat(sa, body, req.HostCallbackID)
@@ -271,6 +333,9 @@ func handleExecStream(raw []byte) ([]byte, error) {
 	}
 	body, err := buildSoloRequest(payloadOf(req.ExecutorRequest), req.Model)
 	if err != nil {
+		if errors.Is(err, errVisionUnsupported) {
+			return errorEnvelopeWithStatus("vision_unsupported", err.Error(), http.StatusServiceUnavailable), nil
+		}
 		return errorEnvelope("invalid_request", err.Error()), nil
 	}
 	httpReq, err := soloChatRequest(sa, body)

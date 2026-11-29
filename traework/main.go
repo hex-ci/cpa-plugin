@@ -150,6 +150,7 @@ func configure(raw []byte) error {
 	nextCheckinAuto := true
 	nextKeepalive := tokenKeepaliveEnabled()
 	nextDesensitize := false
+	nextVisionFallback := true
 	var nextDesensitizeTerms []string
 	desensitizeTermsSet := false
 	if len(raw) > 0 {
@@ -196,6 +197,11 @@ func configure(raw []byte) error {
 		if desensitizeRaw := strings.TrimSpace(scalars["desensitize"]); desensitizeRaw != "" {
 			nextDesensitize = desensitizeRaw == "true"
 		}
+		if visionRaw := strings.TrimSpace(scalars["vision_fallback"]); visionRaw != "" {
+			nextVisionFallback = visionRaw == "true"
+		} else if visionRaw := strings.TrimSpace(scalars["vision-fallback"]); visionRaw != "" {
+			nextVisionFallback = visionRaw == "true"
+		}
 		nextDesensitizeTerms, desensitizeTermsSet, err = parseDesensitizeTerms(req.ConfigYAML)
 		if err != nil {
 			proxyState.Store(&proxyRoutingState{mode: proxyModeBlocked})
@@ -216,6 +222,7 @@ func configure(raw []byte) error {
 	setCheckinAuto(nextCheckinAuto)
 	setKeepaliveEnabled(nextKeepalive)
 	desensitizeRuntime.Store(desensitizeCfg)
+	setVisionFallback(nextVisionFallback)
 	// configure() runs on every register/reconfigure; both schedulers arm once.
 	ensureCheckinScheduler()
 	ensureKeepaliveScheduler()
