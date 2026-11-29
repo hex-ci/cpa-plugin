@@ -36,10 +36,10 @@ type streamResponse struct {
 	Chunks  []pluginapi.ExecutorStreamChunk `json:"chunks,omitempty"`
 }
 
-// errVisionUnsupported marks requests carrying non-text parts (images). This
+// errVisionUnsupported marks requests carrying non-text parts (images, audio). This
 // channel cannot forward them, so the executor reports a retryable upstream
 // failure and lets the host fall back to a vision-capable provider.
-var errVisionUnsupported = errors.New("traework channel does not support image input")
+var errVisionUnsupported = errors.New("traework channel does not support non-text input (images, audio)")
 
 // visionFallback decides what happens when a request carries image parts.
 // On (the default) the executor refuses the turn with a retryable upstream
@@ -83,7 +83,10 @@ func hasNonTextPart(content any) bool {
 		return false
 	case map[string]any:
 		// A single part object is off-spec but cheap to handle: a lone text
-		// part degrades fine, a lone image part does not.
+		// part is forwarded by soloContentParts, a lone image part is not. The
+		// decision keys off "text" rather than "type" because soloContentParts
+		// rebuilds every part from its "text" value alone, and anything without
+		// one would be dropped.
 		_, isText := typed["text"].(string)
 		return !isText
 	default:
@@ -229,6 +232,14 @@ func soloContentParts(content any) []map[string]any {
 			if text, ok := part["text"].(string); ok {
 				parts = append(parts, map[string]any{"type": "text", "text": text})
 			}
+		}
+	case map[string]any:
+		// A single part object is off-spec. Forward its text instead of letting
+		// it fall through to the empty placeholder below: hasNonTextPart() has
+		// already kept the non-text shapes out, so whatever reaches here is
+		// text the client meant to send.
+		if text, ok := typed["text"].(string); ok && text != "" {
+			parts = append(parts, map[string]any{"type": "text", "text": text})
 		}
 	}
 	if len(parts) == 0 {

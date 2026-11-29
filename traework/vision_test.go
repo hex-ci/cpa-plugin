@@ -121,6 +121,44 @@ func TestExecExecuteReportsRetryableStatusForImageParts(t *testing.T) {
 	}
 }
 
+// The single-object shape is off-spec but accepted; its text must survive.
+func TestBuildSoloRequestForwardsSingleTextPartObject(t *testing.T) {
+	withVisionFallback(t, true)
+	payload := []byte(`{"model":"deepseek-v4.1-flash","messages":[{"role":"user","content":{"type":"text","text":"单条文字"}}]}`)
+	body, err := buildSoloRequest(payload, "deepseek-v4.1-flash")
+	if err != nil {
+		t.Fatalf("buildSoloRequest: %v", err)
+	}
+	if !strings.Contains(string(body), "单条文字") {
+		t.Errorf("text part missing: %s", body)
+	}
+}
+
+func TestExecStreamReportsRetryableStatusForImageParts(t *testing.T) {
+	withVisionFallback(t, true)
+	storage := base64.StdEncoding.EncodeToString([]byte(`{"access_token":"stub-token"}`))
+	payload := base64.StdEncoding.EncodeToString([]byte(imagePayloadJSON))
+	request := fmt.Sprintf(`{"Model":"deepseek-v4.1-flash","StorageJSON":%q,"OriginalRequest":%q,"stream_id":""}`, storage, payload)
+
+	out, err := handleExecStream([]byte(request))
+	if err != nil {
+		t.Fatalf("handleExecStream: %v", err)
+	}
+	var got envelope
+	if err := json.Unmarshal(out, &got); err != nil {
+		t.Fatalf("decode envelope: %v (%s)", err, out)
+	}
+	if got.Error == nil {
+		t.Fatalf("want an error envelope, got %s", out)
+	}
+	if got.Error.Code != "vision_unsupported" {
+		t.Errorf("code = %q, want vision_unsupported", got.Error.Code)
+	}
+	if got.Error.HTTPStatus != 503 {
+		t.Errorf("http_status = %d, want 503", got.Error.HTTPStatus)
+	}
+}
+
 func TestParseTopLevelConfigReadsVisionFallback(t *testing.T) {
 	for _, key := range []string{"vision_fallback", "vision-fallback"} {
 		values, err := parseTopLevelConfigScalars([]byte(key + ": false\n"))
