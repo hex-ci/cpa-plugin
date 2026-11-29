@@ -67,24 +67,30 @@ func visionFallbackEnabled() bool {
 	return visionFallback
 }
 
-// hasNonTextPart reports whether a message content field carries any non-text
-// part (image_url, input_audio, ...). Text-only content returns false.
+// hasNonTextPart reports whether a message content field carries anything the
+// channel would drop. soloContentParts keeps text parts only, so any other
+// shape is silent data loss for the client and a plain 200 for the caller.
 func hasNonTextPart(content any) bool {
-	parts, ok := content.([]any)
-	if !ok {
+	switch typed := content.(type) {
+	case nil, string:
 		return false
-	}
-	for _, raw := range parts {
-		part, ok := raw.(map[string]any)
-		if !ok {
-			continue
+	case []any:
+		for _, raw := range typed {
+			if hasNonTextPart(raw) {
+				return true
+			}
 		}
-		if _, isText := part["text"].(string); isText {
-			continue
-		}
+		return false
+	case map[string]any:
+		// A single part object is off-spec but cheap to handle: a lone text
+		// part degrades fine, a lone image part does not.
+		_, isText := typed["text"].(string)
+		return !isText
+	default:
+		// A shape soloContentParts cannot map would disappear without a
+		// trace, so refuse the turn instead of answering blind.
 		return true
 	}
-	return false
 }
 
 // soloPayload is the subset of the client request this channel understands.

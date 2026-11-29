@@ -37,11 +37,26 @@ func TestHasNonTextPartDistinguishesImageAndText(t *testing.T) {
 			map[string]any{"type": "input_audio", "input_audio": map[string]any{"data": "AAAA"}},
 		}, true},
 		{"unknown shape", map[string]any{"text": "not a part list"}, false},
+		{"single text part object", map[string]any{"type": "text", "text": "单条"}, false},
+		{"single image part object", map[string]any{
+			"type":      "image_url",
+			"image_url": map[string]any{"url": "https://example.com/a.png"},
+		}, true},
+		{"unmappable content", 42, true},
 	}
 	for _, c := range cases {
 		if got := hasNonTextPart(c.content); got != c.want {
 			t.Errorf("%s: hasNonTextPart = %v, want %v", c.name, got, c.want)
 		}
+	}
+}
+
+// A single part object is off-spec, but it must not slip through as text.
+func TestBuildSoloRequestRefusesSingleImagePartObject(t *testing.T) {
+	withVisionFallback(t, true)
+	payload := []byte(`{"model":"deepseek-v4.1-flash","messages":[{"role":"user","content":{"type":"image_url","image_url":{"url":"https://example.com/a.png"}}}]}`)
+	if _, err := buildSoloRequest(payload, "deepseek-v4.1-flash"); err != errVisionUnsupported {
+		t.Fatalf("err = %v, want errVisionUnsupported", err)
 	}
 }
 
