@@ -221,7 +221,7 @@
       "name": "TraeWork",
       "description": "TraeWork CN (trae.cn) provider for CLIProxyAPI: browser OAuth login (PKCE with a loopback callback) and device-proof token refresh, the account's model catalogue, and a streaming chat executor for the solo_work_lite channel with tool-call passthrough, plus an account panel.",
       "author": "Hex",
-      "version": "0.2.4",
+      "version": "0.2.5",
       "repository": "https://github.com/hex-ci/cpa-plugin",
       "logo": "https://raw.githubusercontent.com/hex-ci/cpa-plugin/main/traework/assets/traework.png",
       "homepage": "https://github.com/hex-ci/cpa-plugin/tree/main/traework",
@@ -238,51 +238,51 @@
           {
             "goos": "linux",
             "goarch": "amd64",
-            "url": "https://github.com/hex-ci/cpa-plugin/releases/download/traework-v0.2.4/traework_0.2.4_linux_amd64.zip",
-            "sha256": "fa62cd3ea3075e9ea0d803b6625ba8830bbe484af649f2fe10923a421f9c8b72",
-            "size": 3515539
+            "url": "https://github.com/hex-ci/cpa-plugin/releases/download/traework-v0.2.5/traework_0.2.5_linux_amd64.zip",
+            "sha256": "f3a7102562ee03bcefc51097a300d3a9288960b69756595019a9b7b813829190",
+            "size": 3516124
           },
           {
             "goos": "linux",
             "goarch": "arm64",
-            "url": "https://github.com/hex-ci/cpa-plugin/releases/download/traework-v0.2.4/traework_0.2.4_linux_arm64.zip",
-            "sha256": "a95110e17b767071b88ec7ad761879c92e6a7f560b488b3e5b27dc6256f6b90b",
-            "size": 3195199
+            "url": "https://github.com/hex-ci/cpa-plugin/releases/download/traework-v0.2.5/traework_0.2.5_linux_arm64.zip",
+            "sha256": "66637a39a9af73bbdf04df947ae5c9571b8509d37eeb04ec900fbc2ebed1b1ea",
+            "size": 3196962
           },
           {
             "goos": "darwin",
             "goarch": "amd64",
-            "url": "https://github.com/hex-ci/cpa-plugin/releases/download/traework-v0.2.4/traework_0.2.4_darwin_amd64.zip",
-            "sha256": "4c07475dde8b9269f0ab5ba85fc50f4904785b77f2198f50e797bc9e2da5d8d1",
-            "size": 3342336
+            "url": "https://github.com/hex-ci/cpa-plugin/releases/download/traework-v0.2.5/traework_0.2.5_darwin_amd64.zip",
+            "sha256": "5db233bb979fb709985fb19972923bd39ee000378ebc116209438f4330155dd7",
+            "size": 3343266
           },
           {
             "goos": "darwin",
             "goarch": "arm64",
-            "url": "https://github.com/hex-ci/cpa-plugin/releases/download/traework-v0.2.4/traework_0.2.4_darwin_arm64.zip",
-            "sha256": "40e95eb85a1262f5d14e30e78778315efcdb47900e26e78796c80cddd779d19e",
-            "size": 3085906
+            "url": "https://github.com/hex-ci/cpa-plugin/releases/download/traework-v0.2.5/traework_0.2.5_darwin_arm64.zip",
+            "sha256": "533d63cba0e47216ea0229d9a8a66eb70dd182a6f1dacef7a2184093cf90bbf5",
+            "size": 3087877
           },
           {
             "goos": "windows",
             "goarch": "amd64",
-            "url": "https://github.com/hex-ci/cpa-plugin/releases/download/traework-v0.2.4/traework_0.2.4_windows_amd64.zip",
-            "sha256": "8a139974cfae39058b9564e338d519ee2333fc5b5bb4d2018fdbff8b02a23846",
-            "size": 3412052
+            "url": "https://github.com/hex-ci/cpa-plugin/releases/download/traework-v0.2.5/traework_0.2.5_windows_amd64.zip",
+            "sha256": "3d15698bfc615fe20b9ca76e6e677fc120c5fec5da162cbb124c338a5ae79a38",
+            "size": 3412724
           },
           {
             "goos": "windows",
             "goarch": "arm64",
-            "url": "https://github.com/hex-ci/cpa-plugin/releases/download/traework-v0.2.4/traework_0.2.4_windows_arm64.zip",
-            "sha256": "caef91d7048dc66317e628b0d8a1b1e8eb82b2b4cc599e44da747e18acea008a",
-            "size": 3151561
+            "url": "https://github.com/hex-ci/cpa-plugin/releases/download/traework-v0.2.5/traework_0.2.5_windows_arm64.zip",
+            "sha256": "87ca6770cb1b04e7467582fe6cc054c47dba617d05789cbfa7c0969e19ec4667",
+            "size": 3150119
           },
           {
             "goos": "freebsd",
             "goarch": "amd64",
-            "url": "https://github.com/hex-ci/cpa-plugin/releases/download/traework-v0.2.4/traework_0.2.4_freebsd_amd64.zip",
-            "sha256": "00c73f14156d96e60089c0c5e53a5b9eed406e0a4a9030bc6a5f084f28401194",
-            "size": 3426988
+            "url": "https://github.com/hex-ci/cpa-plugin/releases/download/traework-v0.2.5/traework_0.2.5_freebsd_amd64.zip",
+            "sha256": "477aa763e7eb5042704544b2bddfb8eea7094799631b136106f0533b3749de19",
+            "size": 3428778
           }
         ]
       }
