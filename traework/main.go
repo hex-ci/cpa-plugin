@@ -127,6 +127,7 @@ func twRegistration() registration {
 				{Name: "desensitize_terms", Type: pluginapi.ConfigFieldTypeArray, Description: "Editable literal term list for desensitize; missing uses the built-in 85 terms and [] means an empty custom list."},
 				{Name: "checkin_auto", Type: pluginapi.ConfigFieldTypeBoolean, Description: "Claim the daily TraeWork bonus automatically at 09:00 and 21:00 local time (the evening slot retries a busy morning). Manual claims stay available in the panel either way; default true."},
 				{Name: "token_keepalive", Type: pluginapi.ConfigFieldTypeBoolean, Description: "Rotate access tokens daily at 22:00 local time, and shortly after startup, for accounts within a day of expiry (default true). Keeps an idle account usable without opening the panel."},
+				{Name: "vision_fallback", Type: pluginapi.ConfigFieldTypeBoolean, Description: "Refuse requests carrying non-text parts (images, audio) with 503 vision_unsupported so the host fails over to a vision-capable provider instead of answering from text alone (default true). Set false to drop the parts and serve the turn text-only."},
 			},
 		},
 		Capabilities: registrationCapability{
@@ -150,6 +151,7 @@ func configure(raw []byte) error {
 	nextCheckinAuto := true
 	nextKeepalive := tokenKeepaliveEnabled()
 	nextDesensitize := false
+	nextVisionFallback := true
 	var nextDesensitizeTerms []string
 	desensitizeTermsSet := false
 	if len(raw) > 0 {
@@ -196,6 +198,11 @@ func configure(raw []byte) error {
 		if desensitizeRaw := strings.TrimSpace(scalars["desensitize"]); desensitizeRaw != "" {
 			nextDesensitize = desensitizeRaw == "true"
 		}
+		if visionRaw := strings.TrimSpace(scalars["vision_fallback"]); visionRaw != "" {
+			nextVisionFallback = visionRaw == "true"
+		} else if visionRaw := strings.TrimSpace(scalars["vision-fallback"]); visionRaw != "" {
+			nextVisionFallback = visionRaw == "true"
+		}
 		nextDesensitizeTerms, desensitizeTermsSet, err = parseDesensitizeTerms(req.ConfigYAML)
 		if err != nil {
 			proxyState.Store(&proxyRoutingState{mode: proxyModeBlocked})
@@ -216,6 +223,7 @@ func configure(raw []byte) error {
 	setCheckinAuto(nextCheckinAuto)
 	setKeepaliveEnabled(nextKeepalive)
 	desensitizeRuntime.Store(desensitizeCfg)
+	setVisionFallback(nextVisionFallback)
 	// configure() runs on every register/reconfigure; both schedulers arm once.
 	ensureCheckinScheduler()
 	ensureKeepaliveScheduler()

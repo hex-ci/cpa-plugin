@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 
 	"github.com/router-for-me/CLIProxyAPI/v7/sdk/pluginabi"
 	"github.com/router-for-me/CLIProxyAPI/v7/sdk/pluginapi"
@@ -33,6 +34,72 @@ type executorStreamRequest struct {
 type streamResponse struct {
 	Headers http.Header                     `json:"headers,omitempty"`
 	Chunks  []pluginapi.ExecutorStreamChunk `json:"chunks,omitempty"`
+}
+
+// errVisionUnsupported marks requests carrying non-text parts (images, audio). This
+// channel cannot forward them, so the executor reports a retryable upstream
+// failure and lets the host fall back to a vision-capable provider.
+var errVisionUnsupported = errors.New("traework channel does not support non-text input (images, audio)")
+
+// visionFallback decides what happens when a request carries image parts.
+// On (the default) the executor refuses the turn with a retryable upstream
+// failure, so the host can fail over to a vision-capable provider instead of
+// answering from text alone. Off restores the historical behaviour: non-text
+// parts are dropped and the turn is served text-only.
+var (
+	visionFallback   = true
+	visionFallbackMu sync.RWMutex
+)
+
+// setVisionFallback stores the new setting and returns the previous value so a
+// caller (or a test) can restore it.
+func setVisionFallback(enabled bool) bool {
+	visionFallbackMu.Lock()
+	defer visionFallbackMu.Unlock()
+	previous := visionFallback
+	visionFallback = enabled
+	return previous
+}
+
+func visionFallbackEnabled() bool {
+	visionFallbackMu.RLock()
+	defer visionFallbackMu.RUnlock()
+	return visionFallback
+}
+
+// hasNonTextPart reports whether a message content field carries anything the
+// channel would drop. soloContentParts keeps text parts only, so any other
+// shape is silent data loss for the client and a plain 200 for the caller.
+func hasNonTextPart(content any) bool {
+	switch typed := content.(type) {
+	case nil, string:
+		return false
+	case map[string]any:
+		// A single part object is off-spec but cheap to handle: a lone text
+		// part is forwarded by soloContentParts, a lone image part is not. The
+		// decision keys off "text" rather than "type" because soloContentParts
+		// rebuilds every part from its "text" value alone, and anything without
+		// one would be dropped.
+		_, isText := typed["text"].(string)
+		return !isText
+	case []any:
+		// soloContentParts maps part objects only, so a string or nil element
+		// in the list would vanish while the turn still came back 200.
+		for _, raw := range typed {
+			part, ok := raw.(map[string]any)
+			if !ok {
+				return true
+			}
+			if _, isText := part["text"].(string); !isText {
+				return true
+			}
+		}
+		return false
+	default:
+		// A shape soloContentParts cannot map would disappear without a
+		// trace, so refuse the turn instead of answering blind.
+		return true
+	}
 }
 
 // soloPayload is the subset of the client request this channel understands.
@@ -57,6 +124,13 @@ func buildSoloRequest(payload []byte, model string) ([]byte, error) {
 	}
 	if len(in.Messages) == 0 {
 		return nil, errors.New("request has no messages")
+	}
+	if visionFallbackEnabled() {
+		for _, message := range in.Messages {
+			if hasNonTextPart(message["content"]) {
+				return nil, errVisionUnsupported
+			}
+		}
 	}
 	messages := make([]map[string]any, 0, len(in.Messages))
 	for _, message := range in.Messages {
@@ -165,6 +239,14 @@ func soloContentParts(content any) []map[string]any {
 				parts = append(parts, map[string]any{"type": "text", "text": text})
 			}
 		}
+	case map[string]any:
+		// A single part object is off-spec. Forward its text instead of letting
+		// it fall through to the empty placeholder below: hasNonTextPart() has
+		// already kept the non-text shapes out, so whatever reaches here is
+		// text the client meant to send.
+		if text, ok := typed["text"].(string); ok && text != "" {
+			parts = append(parts, map[string]any{"type": "text", "text": text})
+		}
 	}
 	if len(parts) == 0 {
 		// The channel rejects an empty content list; an empty text part keeps
@@ -236,6 +318,9 @@ func handleExecExecute(raw []byte) ([]byte, error) {
 	}
 	body, err := buildSoloRequest(payloadOf(req.ExecutorRequest), req.Model)
 	if err != nil {
+		if errors.Is(err, errVisionUnsupported) {
+			return errorEnvelopeWithStatus("vision_unsupported", err.Error(), http.StatusServiceUnavailable), nil
+		}
 		return errorEnvelope("invalid_request", err.Error()), nil
 	}
 	resp, err := doSoloChat(sa, body, req.HostCallbackID)
@@ -271,6 +356,9 @@ func handleExecStream(raw []byte) ([]byte, error) {
 	}
 	body, err := buildSoloRequest(payloadOf(req.ExecutorRequest), req.Model)
 	if err != nil {
+		if errors.Is(err, errVisionUnsupported) {
+			return errorEnvelopeWithStatus("vision_unsupported", err.Error(), http.StatusServiceUnavailable), nil
+		}
 		return errorEnvelope("invalid_request", err.Error()), nil
 	}
 	httpReq, err := soloChatRequest(sa, body)
