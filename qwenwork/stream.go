@@ -12,6 +12,7 @@ import (
 	"io"
 	"net/http"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -21,6 +22,10 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v7/sdk/pluginapi"
 )
 
+// streamHostCall is hostCall behind a package variable so tests can capture
+// stream emit/close frames without a C host bridge.
+var streamHostCall = hostCall
+
 // streamEmit pushes one chunk payload to the host stream. Returns an error if
 // the host rejected it (e.g. the client already disconnected and the stream
 // was closed), which the pump uses to stop reading a dead upstream.
@@ -29,17 +34,49 @@ func streamEmit(streamID string, payload []byte) error {
 		return fmt.Errorf("no stream id")
 	}
 	body, _ := json.Marshal(map[string]any{"stream_id": streamID, "payload": payload})
-	_, err := hostCall(pluginabi.MethodHostStreamEmit, body)
+	_, err := streamHostCall(pluginabi.MethodHostStreamEmit, body)
 	return err
 }
 
-func streamEmitError(streamID, message string) {
+// streamEmitFailure reports a classified failure (status, retry-after, scope)
+// through the host.stream.emit error fields. A mid-stream failure must travel
+// in the RPC's error / error_detail fields, never inside a payload chunk: a
+// chunk that merely contains an error object is delivered as a normal event,
+// so the client sees HTTP 200 with an error body and the host cannot apply its
+// retry/cooldown rules.
+func streamEmitFailure(streamID string, detail *pluginError) {
+	if detail == nil {
+		return
+	}
+	emitStreamFailure(streamID, detail.Message, detail)
+}
+
+func emitStreamFailure(streamID, message string, detail *pluginError) {
 	if streamID == "" {
 		return
 	}
-	// A-37: never emit raw upstream bodies that may contain Bearer/JWT.
-	errJSON, _ := json.Marshal(map[string]any{"error": map[string]any{"message": redactSecrets(message)}})
-	_ = streamEmit(streamID, errJSON)
+	raw, err := streamFailureBody(streamID, message, detail)
+	if err != nil {
+		return
+	}
+	_, _ = streamHostCall(pluginabi.MethodHostStreamEmit, raw)
+}
+
+// streamFailureBody renders the host.stream.emit request for a failure. Split
+// out so the wire shape is testable: a payload chunk here would be delivered
+// to the client as a normal event.
+func streamFailureBody(streamID, message string, detail *pluginError) ([]byte, error) {
+	// Never emit raw upstream bodies that may contain Bearer/JWT.
+	body := map[string]any{
+		"stream_id": streamID,
+		"error":     redactSecrets(message),
+	}
+	if detail != nil {
+		safe := *detail
+		safe.Message = redactSecrets(detail.Message)
+		body["error_detail"] = safe
+	}
+	return json.Marshal(body)
 }
 
 var streamCloseOnce sync.Map // streamID -> sync.Once
@@ -52,7 +89,7 @@ func streamClose(streamID string) {
 	once := actual.(*sync.Once)
 	once.Do(func() {
 		body, _ := json.Marshal(map[string]any{"stream_id": streamID})
-		_, _ = hostCall(pluginabi.MethodHostStreamClose, body)
+		_, _ = streamHostCall(pluginabi.MethodHostStreamClose, body)
 	})
 }
 
@@ -64,17 +101,13 @@ func streamHeaders() http.Header {
 	return h
 }
 
-// pumpUpstreamStream reads the upstream SSE response in the background and
-// emits each cleaned chunk to the host stream. It closes the stream when done.
-// An emit failure (client disconnected → host closed the stream) aborts the
-// pump so we stop reading a dead upstream. cancel is invoked on every exit so
-// the underlying http request context is released promptly.
-//
-// v0.7.0: requests now route via host.http.do_stream so request-log captures
-// the outbound call and host transport policy applies. The host bridge emits
-// arbitrary 32KB chunks, so we adapt to io.Reader and keep the bufio.Scanner
-// SSE line framing unchanged.
-func pumpUpstreamStream(httpReq *http.Request, cancel context.CancelFunc, streamID string, sseFramed bool, requestedModel, upstreamModel, authUID string, started time.Time, authID string) {
+// pumpUpstreamStream relays a stream that has already been opened and
+// classified, emitting each cleaned chunk to the host stream. Opening happens
+// synchronously in openUpstreamStream so failures can still set the response
+// status. An emit failure (client disconnected → host closed the stream) aborts
+// the pump so we stop reading a dead upstream. cancel is invoked on every exit
+// so the underlying http request context is released promptly.
+func pumpUpstreamStream(upstream io.Reader, stream *hostHTTPStream, cancel context.CancelFunc, streamID string, sseFramed bool, requestedModel, upstreamModel, authUID string, started time.Time, authID string) {
 	// Always close the host stream exactly once on every exit path.
 	closed := false
 	closeOnce := func() {
@@ -88,38 +121,34 @@ func pumpUpstreamStream(httpReq *http.Request, cancel context.CancelFunc, stream
 	if cancel != nil {
 		defer cancel()
 	}
-
-	stream, statusCode, _, err := hostHTTPDoStream(httpReq)
-	if err != nil {
-		publishUsage(requestedModel, upstreamModel, authUID, started, usage.Detail{}, true, 0, err.Error())
-		streamEmitError(streamID, fmt.Sprintf("http_error: %v", err))
-		return
+	if stream != nil {
+		defer stream.Close()
 	}
-	defer stream.Close()
-	if statusCode >= 400 {
-		// Drain the error body via the same bridge so the message is complete.
-		errPayload, _ := io.ReadAll(newHostStreamReader(stream))
-		publishUsage(requestedModel, upstreamModel, authUID, started, usage.Detail{}, true, statusCode, string(errPayload))
-		if authUID != "" {
-			go reconcileByUID(authUID, statusCode, string(errPayload))
-		}
-		streamEmitError(streamID, fmt.Sprintf("upstream %d: %s", statusCode, truncateRedacted(string(errPayload), 200)))
+	if upstream == nil {
+		detail := newPluginError("internal_error", "upstream stream unavailable", http.StatusInternalServerError)
+		publishUsage(requestedModel, upstreamModel, authUID, started, usage.Detail{}, true, detail.HTTPStatus, detail.Message)
+		streamEmitFailure(streamID, detail)
 		return
 	}
 	collector := &sseUsageCollector{}
-	scanner := bufio.NewScanner(newHostStreamReader(stream))
+	scanner := bufio.NewScanner(upstream)
 	scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)
+	emitted := 0
 	for scanner.Scan() {
 		line := scanner.Text()
 		if !strings.HasPrefix(line, "data:") {
 			continue
 		}
 		payload := strings.TrimPrefix(line, "data:")
-		bodyStr, errMsg, ok := unwrapQwenSSE(payload)
+		bodyStr, errMsg, errStatus, ok := unwrapQwenSSEFrame(payload)
 		if !ok {
 			if errMsg != "" {
-				publishUsage(requestedModel, upstreamModel, authUID, started, collector.detail(), true, 400, errMsg)
-				streamEmitError(streamID, errMsg)
+				status := frameErrorStatus(errStatus)
+				publishUsage(requestedModel, upstreamModel, authUID, started, collector.detail(), true, status, errMsg)
+				if authUID != "" && status >= 400 {
+					go reconcileByUID(authUID, status, errMsg)
+				}
+				streamEmitFailure(streamID, upstreamFailureDetail(status, formatFrameErrorMessage(status, errMsg)))
 				return
 			}
 			continue
@@ -137,12 +166,18 @@ func pumpUpstreamStream(httpReq *http.Request, cancel context.CancelFunc, stream
 			publishUsage(requestedModel, upstreamModel, authUID, started, collector.detail(), true, 0, "stream_emit: "+err.Error())
 			return
 		}
+		emitted++
 	}
 	// A mid-stream read failure means the client received a truncated stream:
 	// surface it as an error frame and record the attempt as failed.
 	if err := scanner.Err(); err != nil {
-		publishUsage(requestedModel, upstreamModel, authUID, started, collector.detail(), true, 0, err.Error())
-		streamEmitError(streamID, fmt.Sprintf("upstream stream read error: %v", err))
+		publishUsage(requestedModel, upstreamModel, authUID, started, collector.detail(), true, http.StatusBadGateway, err.Error())
+		streamEmitFailure(streamID, newPluginError("upstream_error", "upstream stream read error: "+err.Error(), http.StatusBadGateway))
+		return
+	}
+	if emitted == 0 {
+		publishUsage(requestedModel, upstreamModel, authUID, started, collector.detail(), true, http.StatusBadGateway, "upstream returned no completion chunks")
+		streamEmitFailure(streamID, newPluginError("upstream_error", "upstream returned no completion chunks", http.StatusBadGateway))
 		return
 	}
 	publishUsage(requestedModel, upstreamModel, authUID, started, collector.detail(), false, 0, "")
@@ -150,28 +185,17 @@ func pumpUpstreamStream(httpReq *http.Request, cancel context.CancelFunc, stream
 }
 
 // collectUpstreamStreamQoder is the QwenWork-flavoured synchronous fallback
-// (no async stream id): drain the upstream nested SSE, unwrap the inner
-// OpenAI chunks, return them as a slice. The collector, when non-nil,
-// observes the unwrapped inner chunks for usage extraction.
-func collectUpstreamStreamQoder(encodedBody string, sa *storedAuth, modelKey string, sseFramed bool, collector *sseUsageCollector) ([]pluginapi.ExecutorStreamChunk, int, error) {
-	httpReq, err := http.NewRequest(http.MethodPost, endpointChat, strings.NewReader(encodedBody))
-	if err != nil {
-		return nil, 0, err
-	}
-	if err := applyCosyHeaders(httpReq, sa, encodedBody, endpointChat, modelKey, true); err != nil {
-		return nil, 0, fmt.Errorf("cosy: %w", err)
-	}
-	stream, statusCode, _, err := hostHTTPDoStream(httpReq)
-	if err != nil {
-		return nil, 0, fmt.Errorf("http_error: %w", err)
+// (no async stream id): open the upstream synchronously, drain the nested SSE,
+// unwrap the inner OpenAI chunks, and return them as a slice. The collector,
+// when non-nil, observes the unwrapped inner chunks for usage extraction.
+func collectUpstreamStreamQoder(ctx context.Context, sa *storedAuth, encodedBody, modelKey string, sseFramed bool, collector *sseUsageCollector) ([]pluginapi.ExecutorStreamChunk, int, *pluginError) {
+	stream, upstream, openErr := openUpstreamStream(ctx, sa, encodedBody, endpointChat, modelKey)
+	if openErr != nil {
+		return nil, openErr.HTTPStatus, openErr
 	}
 	defer stream.Close()
-	if statusCode >= 400 {
-		payload, _ := io.ReadAll(newHostStreamReader(stream))
-		return nil, statusCode, fmt.Errorf("upstream %d: %s", statusCode, truncateRedacted(string(payload), 200))
-	}
 	chunks := make([]pluginapi.ExecutorStreamChunk, 0, 64)
-	scanner := bufio.NewScanner(newHostStreamReader(stream))
+	scanner := bufio.NewScanner(upstream)
 	scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)
 	for scanner.Scan() {
 		line := scanner.Text()
@@ -179,10 +203,11 @@ func collectUpstreamStreamQoder(encodedBody string, sa *storedAuth, modelKey str
 			continue
 		}
 		payload := strings.TrimPrefix(line, "data:")
-		bodyStr, errMsg, ok := unwrapQwenSSE(payload)
+		bodyStr, errMsg, errStatus, ok := unwrapQwenSSEFrame(payload)
 		if !ok {
 			if errMsg != "" {
-				return nil, 400, fmt.Errorf("%s", errMsg)
+				status := frameErrorStatus(errStatus)
+				return nil, status, upstreamFailureDetail(status, formatFrameErrorMessage(status, errMsg))
 			}
 			continue
 		}
@@ -199,7 +224,10 @@ func collectUpstreamStreamQoder(encodedBody string, sa *storedAuth, modelKey str
 		chunks = append(chunks, pluginapi.ExecutorStreamChunk{Payload: json.RawMessage(cleaned)})
 	}
 	if err := scanner.Err(); err != nil {
-		return chunks, 0, fmt.Errorf("upstream stream read error: %w", err)
+		return chunks, http.StatusBadGateway, newPluginError("upstream_error", "upstream stream read error: "+err.Error(), http.StatusBadGateway)
+	}
+	if len(chunks) == 0 {
+		return nil, http.StatusBadGateway, newPluginError("upstream_error", "upstream returned no completion chunks", http.StatusBadGateway)
 	}
 	return chunks, 0, nil
 }
@@ -450,10 +478,14 @@ func aggregateQoderSSE(r io.Reader, model string) ([]byte, error) {
 			continue
 		}
 		payload := strings.TrimPrefix(line, "data:")
-		bodyStr, errMsg, ok := unwrapQwenSSE(payload)
+		bodyStr, errMsg, errStatus, ok := unwrapQwenSSEFrame(payload)
 		if !ok {
+			// A business error frame inside HTTP 200 must not be folded into
+			// an empty completion: the client would see a successful 200 with
+			// no content instead of an error.
 			if errMsg != "" {
-				return nil, fmt.Errorf("%s", errMsg)
+				status := frameErrorStatus(errStatus)
+				return nil, upstreamFailureDetail(status, formatFrameErrorMessage(status, errMsg))
 			}
 			continue
 		}
@@ -464,9 +496,16 @@ func aggregateQoderSSE(r io.Reader, model string) ([]byte, error) {
 		inner.WriteString("\n\n")
 	}
 	if err := scanner.Err(); err != nil {
-		return nil, fmt.Errorf("qoder SSE read: %w", err)
+		return nil, newPluginError("upstream_error", "qoder SSE read: "+err.Error(), http.StatusBadGateway)
 	}
-	return aggregateCompletion(strings.NewReader(inner.String()), model)
+	if inner.Len() == 0 {
+		return nil, newPluginError("upstream_error", "upstream returned no completion chunks", http.StatusBadGateway)
+	}
+	out, err := aggregateCompletion(strings.NewReader(inner.String()), model)
+	if err != nil {
+		return nil, newPluginError("upstream_error", err.Error(), http.StatusBadGateway)
+	}
+	return out, nil
 }
 
 // mergeToolCallDelta folds one streaming tool_call fragment into the merged
@@ -509,55 +548,76 @@ func stripDataPrefix(s string) string {
 }
 
 // unwrapQwenSSE extracts the inner OpenAI chunk payload from one QwenWork SSE
-// data frame. Mirrors Buddy2api unwrap_sse_payload: a frame is either a plain
-// OpenAI chunk (has "choices"/"object") or an envelope {"body": "<chunk>"} /
-// {"body": {...}}. QwenWork surfaces upstream errors as an envelope carrying
-// statusCodeValue >= 400 (HTTP transport is still 200), so those are peeled
-// into errMsg. Returns (body, errMsg, ok); ok=false for keepalive/[DONE]/empty.
+// data frame (compatibility wrapper; callers that need the business-error
+// status use unwrapQwenSSEFrame). QwenWork surfaces upstream errors as an
+// envelope carrying statusCodeValue >= 400 or an inner error code, so those are
+// peeled into errMsg. Returns (body, errMsg, ok); ok=false for
+// keepalive/[DONE]/empty.
 func unwrapQwenSSE(payload string) (string, string, bool) {
+	body, errMsg, _, ok := unwrapQwenSSEFrame(payload)
+	return body, errMsg, ok
+}
+
+// unwrapQwenSSEFrame is unwrapQwenSSE plus the business-error HTTP status:
+// either the envelope's statusCodeValue >= 400, or the numeric code inside the
+// inner error object (400/401/403). errStatus is 0 when no status is known.
+// A frame is either a plain OpenAI chunk (has "choices"/"object") or an
+// envelope {"body": "<chunk>"} / {"body": {...}}.
+func unwrapQwenSSEFrame(payload string) (string, string, int, bool) {
 	text := strings.TrimSpace(payload)
 	if text == "" || text == "[DONE]" || text == "{}" {
-		return "", "", false
+		return "", "", 0, false
 	}
 	var outer map[string]any
 	if err := json.Unmarshal([]byte(text), &outer); err != nil {
-		return text, "", true
+		return text, "", 0, true
 	}
 	if _, has := outer["choices"]; has {
-		return text, "", true
+		return text, "", 0, true
 	}
 	if obj, _ := outer["object"].(string); obj == "chat.completion.chunk" || obj == "chat.completion" {
-		return text, "", true
+		return text, "", 0, true
+	}
+	// Top-level business error object (no envelope).
+	if msg, status := bodyCodeFailure(text, 0); msg != "" {
+		return "", msg, status, false
 	}
 	// Error envelope: {"headers":...,"body":"<err json>","statusCodeValue":403}
 	if sv, ok := outer["statusCodeValue"].(float64); ok && sv >= 400 {
-		return "", bodyCodeMessage(fmtBodyText(outer["body"]), int(sv)), false
+		msg, status := bodyCodeFailure(fmtBodyText(outer["body"]), int(sv))
+		if msg == "" {
+			msg = fmt.Sprintf("upstream %d", status)
+		}
+		return "", msg, status, false
 	}
 	inner, present := outer["body"]
 	if !present {
-		return "", "", false
+		return "", "", 0, false
 	}
 	switch v := inner.(type) {
 	case string:
 		if v == "" || v == "[DONE]" || v == "{}" || v == "null" {
-			return "", "", false
+			return "", "", 0, false
 		}
-		if m := bodyCodeMessage(v, 0); m != "" {
-			return "", m, false
+		if msg, status := bodyCodeFailure(v, 0); msg != "" {
+			return "", msg, status, false
 		}
-		return v, "", true
+		return v, "", 0, true
 	case map[string]any, []any:
 		raw, err := json.Marshal(v)
 		if err != nil {
-			return "", "", false
+			return "", "", 0, false
 		}
 		s := string(raw)
 		if s == "{}" || s == "[]" {
-			return "", "", false
+			return "", "", 0, false
 		}
-		return s, "", true
+		if msg, status := bodyCodeFailure(s, 0); msg != "" {
+			return "", msg, status, false
+		}
+		return s, "", 0, true
 	default:
-		return "", "", false
+		return "", "", 0, false
 	}
 }
 
@@ -577,30 +637,52 @@ func fmtBodyText(v any) string {
 	}
 }
 
-// bodyCodeMessage returns a human message when the payload is a QwenWork
-// business-error object ({"code":"403","message":...}) — the "Model is not
-// available for this user" class. status is only used for a fallback label.
-func bodyCodeMessage(raw string, status int) string {
+// bodyCodeFailure returns a human message and HTTP status when the payload is
+// a QwenWork business-error object ({"code":"403","message":...}) — the
+// "Model is not available for this user" class. fallbackStatus is the outer
+// envelope status when known. Code 400/401/403 is recognized even when the
+// outer statusCodeValue was 200.
+func bodyCodeFailure(raw string, fallbackStatus int) (string, int) {
 	var inner map[string]any
 	if json.Unmarshal([]byte(raw), &inner) != nil {
-		if status >= 400 {
-			return fmt.Sprintf("upstream %d: %s", status, truncateRedacted(raw, 200))
+		if fallbackStatus >= 400 {
+			return fmt.Sprintf("upstream %d: %s", fallbackStatus, truncateRedacted(raw, 200)), fallbackStatus
 		}
-		return ""
+		return "", 0
 	}
-	if c, _ := inner["code"].(string); c == "400" || c == "401" || c == "403" {
+	code := ""
+	switch v := inner["code"].(type) {
+	case string:
+		code = v
+	case float64:
+		code = strconv.Itoa(int(v))
+	}
+	if code == "400" || code == "401" || code == "403" {
+		status := 0
+		if n, err := strconv.Atoi(code); err == nil {
+			status = n
+		}
+		if fallbackStatus >= 400 {
+			status = fallbackStatus
+		}
 		if m, _ := inner["message"].(string); m != "" {
-			return m
+			return m, status
 		}
-		return "upstream " + c
+		return "upstream " + code, status
 	}
-	if status >= 400 {
+	if fallbackStatus >= 400 {
 		if m, _ := inner["message"].(string); m != "" {
-			return m
+			return m, fallbackStatus
 		}
-		return fmt.Sprintf("upstream %d: %s", status, truncateRedacted(raw, 200))
+		return fmt.Sprintf("upstream %d: %s", fallbackStatus, truncateRedacted(raw, 200)), fallbackStatus
 	}
-	return ""
+	return "", 0
+}
+
+// bodyCodeMessage is the message-only compatibility wrapper.
+func bodyCodeMessage(raw string, status int) string {
+	msg, _ := bodyCodeFailure(raw, status)
+	return msg
 }
 
 func firstNonEmpty(vals ...string) string {

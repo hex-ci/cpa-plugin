@@ -62,7 +62,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"strings"
 	"sync"
@@ -292,12 +291,7 @@ func handleMethod(method string, request []byte) ([]byte, error) {
 type envelope struct {
 	OK     bool            `json:"ok"`
 	Result json.RawMessage `json:"result,omitempty"`
-	Error  *envelopeError  `json:"error,omitempty"`
-}
-
-type envelopeError struct {
-	Code    string `json:"code"`
-	Message string `json:"message"`
+	Error  *pluginError    `json:"error,omitempty"`
 }
 
 type identifierResponse struct {
@@ -715,34 +709,24 @@ func handleExecExecute(raw []byte) ([]byte, error) {
 		publishUsage(req.Model, upstreamModel, authUID, started, usage.Detail{}, true, 0, "body build: "+err.Error())
 		return nil, fmt.Errorf("body build: %w", err)
 	}
-	bodyStr := string(body)
-	httpReq, err := http.NewRequest(http.MethodPost, endpointChat, strings.NewReader(bodyStr))
-	if err != nil {
-		return nil, err
-	}
-	if err := applyCosyHeaders(httpReq, sa, bodyStr, endpointChat, upstreamModel, true); err != nil {
-		publishUsage(req.Model, upstreamModel, authUID, started, usage.Detail{}, true, 0, "cosy: "+err.Error())
-		return nil, fmt.Errorf("cosy: %w", err)
-	}
 	// Compliance: route via host.http.do_stream so request-log captures the
-	// outbound call. Read entire body via the bridge, then fold SSE → completion.
-	stream, statusCode, _, err := hostHTTPDoStream(httpReq)
-	if err != nil {
-		publishUsage(req.Model, upstreamModel, authUID, started, usage.Detail{}, true, 0, err.Error())
-		return nil, fmt.Errorf("http_error: %w", err)
+	// outbound call. Open synchronously so an upstream non-2xx or business-error
+	// frame keeps its HTTP status on the typed envelope instead of degrading to
+	// a bare Go error (which the host reports as 500).
+	stream, upstream, openErr := openUpstreamStream(context.Background(), sa, string(body), endpointChat, upstreamModel)
+	if openErr != nil {
+		publishUsage(req.Model, upstreamModel, authUID, started, usage.Detail{}, true, openErr.HTTPStatus, openErr.Message)
+		return errorEnvelopeWithDetail(openErr), nil
 	}
 	defer stream.Close()
-	reader := newHostStreamReader(stream)
-	if statusCode >= 400 {
-		payload, _ := io.ReadAll(reader)
-		publishUsage(req.Model, upstreamModel, authUID, started, usage.Detail{}, true, statusCode, string(payload))
-		reconcileAfterExecutorError(req.AuthID, statusCode, string(payload))
-		return nil, fmt.Errorf("upstream %d: %s", statusCode, truncateRedacted(string(payload), 200))
-	}
-	completion, err := aggregateQoderSSE(reader, req.Model)
-	if err != nil {
-		publishUsage(req.Model, upstreamModel, authUID, started, usage.Detail{}, true, 0, err.Error())
-		return nil, err
+	completion, aggErr := aggregateQoderSSE(upstream, req.Model)
+	if aggErr != nil {
+		status := 0
+		if detail := asPluginError(aggErr); detail != nil {
+			status = detail.HTTPStatus
+		}
+		publishUsage(req.Model, upstreamModel, authUID, started, usage.Detail{}, true, status, aggErr.Error())
+		return errorEnvelopeWithDetail(asPluginError(aggErr)), nil
 	}
 	publishUsage(req.Model, upstreamModel, authUID, started, usageDetailFromCompletion(completion), false, 0, "")
 	invalidateAccountCredits(req.AuthID, authUID)
@@ -805,36 +789,35 @@ func handleExecStream(raw []byte) ([]byte, error) {
 	// No async stream id → fall back to synchronous chunk collection.
 	if req.StreamID == "" {
 		collector := &sseUsageCollector{}
-		chunks, statusCode, errCollect := collectUpstreamStreamQoder(bodyStr, sa, upstreamModel, sseFramed, collector)
+		chunks, statusCode, errCollect := collectUpstreamStreamQoder(context.Background(), sa, bodyStr, upstreamModel, sseFramed, collector)
 		if errCollect != nil {
-			publishUsage(req.Model, upstreamModel, authUID, started, usage.Detail{}, true, statusCode, errCollect.Error())
-			return nil, errCollect
+			publishUsage(req.Model, upstreamModel, authUID, started, usage.Detail{}, true, statusCode, errCollect.Message)
+			return errorEnvelopeWithDetail(errCollect), nil
 		}
 		publishUsage(req.Model, upstreamModel, authUID, started, collector.detail(), false, 0, "")
 		invalidateAccountCredits(req.AuthID, authUID)
 		return okEnvelope(streamResponse{Headers: headers, Chunks: chunks})
 	}
 
-	// Async: return immediately with empty chunks. A goroutine pumps the upstream
-	// and emits each chunk via host.stream.emit so the client sees true streaming.
+	// Open the upstream synchronously, before any response is returned to the
+	// host. A stream that has already answered 200 can only report failures as
+	// in-band error frames, so a non-2xx / business-error answer discovered
+	// later would reach the client as HTTP 200 with an error body and the host
+	// could neither retry on another credential nor apply cooldown. Opening
+	// here keeps those failures on the envelope path, where the status is ours
+	// to set; only failures after a healthy 200 stream started travel via
+	// host.stream.emit's error / error_detail fields.
+	ctx, cancel := context.WithCancel(context.Background())
+	stream, rest, openErr := openUpstreamStream(ctx, sa, bodyStr, endpointChat, upstreamModel)
+	if openErr != nil {
+		cancel()
+		publishUsage(req.Model, upstreamModel, authUID, started, usage.Detail{}, true, openErr.HTTPStatus, openErr.Message)
+		return errorEnvelopeWithDetail(openErr), nil
+	}
 	// Use context.Background() (not nil) so the request can be cancelled when the
 	// client disconnects — otherwise the pump keeps reading a dead upstream until
 	// sharedHTTPClient's 120s timeout, holding a pool slot the whole time.
-	ctx, cancel := context.WithCancel(context.Background())
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, endpointChat, strings.NewReader(bodyStr))
-	if err != nil {
-		cancel()
-		streamEmitError(req.StreamID, err.Error())
-		streamClose(req.StreamID)
-		return okEnvelope(streamResponse{Headers: headers})
-	}
-	if err := applyCosyHeaders(httpReq, sa, bodyStr, endpointChat, upstreamModel, true); err != nil {
-		cancel()
-		streamEmitError(req.StreamID, "cosy: "+err.Error())
-		streamClose(req.StreamID)
-		return okEnvelope(streamResponse{Headers: headers})
-	}
-	go pumpUpstreamStream(httpReq, cancel, req.StreamID, sseFramed, req.Model, upstreamModel, authUID, started, req.AuthID)
+	go pumpUpstreamStream(rest, stream, cancel, req.StreamID, sseFramed, req.Model, upstreamModel, authUID, started, req.AuthID)
 	return okEnvelope(streamResponse{Headers: headers})
 }
 
@@ -849,7 +832,7 @@ func okEnvelope(v any) ([]byte, error) {
 }
 
 func errorEnvelope(code, message string) []byte {
-	raw, _ := json.Marshal(envelope{OK: false, Error: &envelopeError{Code: code, Message: message}})
+	raw, _ := json.Marshal(envelope{OK: false, Error: &pluginError{Code: code, Message: message}})
 	return raw
 }
 
