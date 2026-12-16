@@ -150,7 +150,7 @@
       "name": "QwenWork",
       "description": "QwenWork CN (gateway.qwenwork.cn) provider for CLIProxyAPI: OAuth device authorization (PKCE), COSY-signed chat executor, dynamic model list, credits/plan panel via account-context, token keepalive (deviceToken).",
       "author": "Hex",
-      "version": "0.1.12",
+      "version": "0.1.13",
       "repository": "https://github.com/hex-ci/cpa-plugin",
       "logo": "https://raw.githubusercontent.com/hex-ci/cpa-plugin/main/qwenwork/assets/qwenwork.svg",
       "homepage": "https://github.com/hex-ci/cpa-plugin/tree/main/qwenwork",
@@ -167,51 +167,51 @@
           {
             "goos": "linux",
             "goarch": "amd64",
-            "url": "https://github.com/hex-ci/cpa-plugin/releases/download/qwenwork-v0.1.12/qwenwork_0.1.12_linux_amd64.zip",
-            "sha256": "63b802cffcc6053f49f532210f0f32b956cc03e9606f8a95237200c7e170058f",
-            "size": 3201235
+            "url": "https://github.com/hex-ci/cpa-plugin/releases/download/qwenwork-v0.1.13/qwenwork_0.1.13_linux_amd64.zip",
+            "sha256": "f420266c64caca5c21b451b4713e4c676913e55f293b4d126ea9fe0845ddf5cc",
+            "size": 3216503
           },
           {
             "goos": "linux",
             "goarch": "arm64",
-            "url": "https://github.com/hex-ci/cpa-plugin/releases/download/qwenwork-v0.1.12/qwenwork_0.1.12_linux_arm64.zip",
-            "sha256": "e21a598b043054ae212135f11587a77a15ead6be024c95bd80005c6ecee91af8",
-            "size": 2906272
+            "url": "https://github.com/hex-ci/cpa-plugin/releases/download/qwenwork-v0.1.13/qwenwork_0.1.13_linux_arm64.zip",
+            "sha256": "d03f48dd5d75ac43a0fa54baca446125a51734beb126c8bfd3ec32c5a085d4a1",
+            "size": 2920245
           },
           {
             "goos": "darwin",
             "goarch": "amd64",
-            "url": "https://github.com/hex-ci/cpa-plugin/releases/download/qwenwork-v0.1.12/qwenwork_0.1.12_darwin_amd64.zip",
-            "sha256": "e3af971a2dbba1b5fec48697a2abf430299793d06a875331280cdf09a12845bd",
-            "size": 3049887
+            "url": "https://github.com/hex-ci/cpa-plugin/releases/download/qwenwork-v0.1.13/qwenwork_0.1.13_darwin_amd64.zip",
+            "sha256": "4376bf3a3b9d8f0db6356536c6c7434a6325a3006d2086a3729fb96938f1e2fd",
+            "size": 3066186
           },
           {
             "goos": "darwin",
             "goarch": "arm64",
-            "url": "https://github.com/hex-ci/cpa-plugin/releases/download/qwenwork-v0.1.12/qwenwork_0.1.12_darwin_arm64.zip",
-            "sha256": "0496e8b5b6eadb736ef0c15b71a88ea32b33e4522a4c167df8af750611261e39",
-            "size": 2814135
+            "url": "https://github.com/hex-ci/cpa-plugin/releases/download/qwenwork-v0.1.13/qwenwork_0.1.13_darwin_arm64.zip",
+            "sha256": "d23ba29af03294f37b9ccad877bbc6113224000d47dd103bc130a5a431f3f45f",
+            "size": 2826592
           },
           {
             "goos": "windows",
             "goarch": "amd64",
-            "url": "https://github.com/hex-ci/cpa-plugin/releases/download/qwenwork-v0.1.12/qwenwork_0.1.12_windows_amd64.zip",
-            "sha256": "742a1a2849034aa100df2ea8307f44a56311767fa1d0788eb1dce074b98f4e9c",
-            "size": 3132553
+            "url": "https://github.com/hex-ci/cpa-plugin/releases/download/qwenwork-v0.1.13/qwenwork_0.1.13_windows_amd64.zip",
+            "sha256": "ca1b695862a190b09c5c9fbe1c614c9d3e495e279098fc9fcaf2dd336d6c8a02",
+            "size": 3145698
           },
           {
             "goos": "windows",
             "goarch": "arm64",
-            "url": "https://github.com/hex-ci/cpa-plugin/releases/download/qwenwork-v0.1.12/qwenwork_0.1.12_windows_arm64.zip",
-            "sha256": "db1f7fb480ad69bbdff5ac2b7dd6409327388c75328a46d63fb8471c7a47f038",
-            "size": 2900377
+            "url": "https://github.com/hex-ci/cpa-plugin/releases/download/qwenwork-v0.1.13/qwenwork_0.1.13_windows_arm64.zip",
+            "sha256": "054ff42dd1616900700e30702b1084ff1cdf5a12039ea32b56de8bc7361cfdc1",
+            "size": 2909872
           },
           {
             "goos": "freebsd",
             "goarch": "amd64",
-            "url": "https://github.com/hex-ci/cpa-plugin/releases/download/qwenwork-v0.1.12/qwenwork_0.1.12_freebsd_amd64.zip",
-            "sha256": "3b60747d30eb452174d8fda3d8cc3f2a3112fc339bfbb7f58522a2b865d3ffc9",
-            "size": 3122504
+            "url": "https://github.com/hex-ci/cpa-plugin/releases/download/qwenwork-v0.1.13/qwenwork_0.1.13_freebsd_amd64.zip",
+            "sha256": "0349f3a60830acbb5251d91407387b38e3fff8120f958a5309af5b1717cc005a",
+            "size": 3134977
           }
         ]
       }
