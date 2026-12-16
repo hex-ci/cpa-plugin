@@ -457,3 +457,16 @@ func TestBodyCodeMessageCompatibility(t *testing.T) {
 		t.Fatalf("bodyCodeFailure = %q/%d", msg, status)
 	}
 }
+
+func TestBodyCodeFailureRedactsMessageAtParseBoundary(t *testing.T) {
+	msg, status := bodyCodeFailure(`{"code":"403","message":"Bearer parse-secret-token rejected"}`, 0)
+	if status != http.StatusForbidden {
+		t.Fatalf("status = %d, want 403", status)
+	}
+	if strings.Contains(msg, "parse-secret-token") {
+		t.Fatalf("message leaked secret: %q", msg)
+	}
+	if !strings.Contains(msg, "Bearer ***") {
+		t.Fatalf("message not redacted as expected: %q", msg)
+	}
+}

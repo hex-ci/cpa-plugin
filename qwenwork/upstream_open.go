@@ -96,7 +96,10 @@ func peekChatStreamHead(br *bufio.Reader) ([]byte, *pluginError, error) {
 				// Keepalive / [DONE] / empty envelope: keep looking for the
 				// first content frame.
 			case strings.HasPrefix(trimmed, "{"):
-				// HTTP 200 with a plain JSON body instead of an SSE stream.
+				// QwenWork's agent_chat_generation endpoint always answers
+				// with SSE (the request body forces stream:true even for
+				// non-streaming clients), so a plain JSON body on HTTP 200 is
+				// an upstream error payload, never a legitimate completion.
 				// The old scanner loop skipped these lines and treated the
 				// response as a successful zero-chunk stream.
 				rest, _ := io.ReadAll(io.LimitReader(br, 64*1024))

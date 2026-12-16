@@ -666,13 +666,15 @@ func bodyCodeFailure(raw string, fallbackStatus int) (string, int) {
 			status = fallbackStatus
 		}
 		if m, _ := inner["message"].(string); m != "" {
-			return m, status
+			// Redact at the parse boundary so no caller can accidentally
+			// surface a raw upstream message before its own redaction.
+			return redactSecrets(m), status
 		}
 		return "upstream " + code, status
 	}
 	if fallbackStatus >= 400 {
 		if m, _ := inner["message"].(string); m != "" {
-			return m, fallbackStatus
+			return redactSecrets(m), fallbackStatus
 		}
 		return fmt.Sprintf("upstream %d: %s", fallbackStatus, truncateRedacted(raw, 200)), fallbackStatus
 	}

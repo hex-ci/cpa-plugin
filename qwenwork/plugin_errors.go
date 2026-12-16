@@ -78,6 +78,10 @@ func errorEnvelopeWithDetail(detail *pluginError) []byte {
 	}
 	safe := *detail
 	safe.Message = redactSecrets(safe.Message)
+	// errorEnvelopeWithStatus only carries code/message/http_status. Keep the
+	// full pluginError object whenever a field it cannot express
+	// (retry_after_seconds or credential_scoped) is set, so the host still
+	// receives those fields.
 	if safe.RetryAfterSeconds == 0 && !safe.CredentialScoped {
 		return errorEnvelopeWithStatus(safe.Code, safe.Message, safe.HTTPStatus)
 	}
